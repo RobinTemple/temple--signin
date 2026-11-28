@@ -492,11 +492,32 @@ function nowTime() {
 function loadData() {
   try { attendanceState = JSON.parse(localStorage.getItem('attendanceState_mindless') || '{}'); } catch(e) { attendanceState = {}; }
   try { signins = JSON.parse(localStorage.getItem('signins_mindless') || '[]'); } catch(e) { signins = []; }
+  pruneOldData();
 }
 
 function saveData() {
-  localStorage.setItem('attendanceState_mindless', JSON.stringify(attendanceState));
-  localStorage.setItem('signins_mindless', JSON.stringify(signins));
+  try {
+    localStorage.setItem('attendanceState_mindless', JSON.stringify(attendanceState));
+    localStorage.setItem('signins_mindless', JSON.stringify(signins));
+  } catch(e) {
+    // Storage quota exceeded — prune old records and retry once
+    pruneOldData();
+    try {
+      localStorage.setItem('attendanceState_mindless', JSON.stringify(attendanceState));
+      localStorage.setItem('signins_mindless', JSON.stringify(signins));
+    } catch(e2) {}
+  }
+}
+
+function pruneOldData() {
+  // Keep only the last 60 days — prevents unbounded growth that slows or crashes the app
+  var cutoff = new Date();
+  cutoff.setDate(cutoff.getDate() - 60);
+  var cutoffKey = cutoff.toLocaleDateString('en-CA', {timeZone: 'Pacific/Fiji'});
+  signins = signins.filter(function(r) { return !r.date || r.date >= cutoffKey; });
+  Object.keys(attendanceState).forEach(function(key) {
+    if (key < cutoffKey) { delete attendanceState[key]; }
+  });
 }
 
 function getState(person, event) {
@@ -714,6 +735,20 @@ function renderAdminRecords() {
     byDate[d].push(r);
   }
   el.innerHTML = '';
+  // ── Last export notice ──
+  (function() {
+    var lastEx = null; try { lastEx = localStorage.getItem('lastExport_mindless'); } catch(e) {}
+    var exDiv = document.createElement('div'); exDiv.className = 'record-summary';
+    if (lastEx) {
+      var daysSince = Math.floor((Date.now() - parseInt(lastEx)) / 86400000);
+      var color = daysSince > 5 ? '#d08060' : daysSince > 2 ? '#c0a040' : '#50aa78';
+      exDiv.innerHTML = 'Last export: <strong style="color:' + color + '">' + (daysSince === 0 ? 'today' : daysSince === 1 ? 'yesterday' : daysSince + ' days ago') + '</strong>';
+    } else {
+      exDiv.innerHTML = 'Last export: <strong style="color:#d05050">never exported — tap Export below</strong>';
+    }
+    el.appendChild(exDiv);
+  })();
+
   var dates = Object.keys(byDate).sort(function(a, b) { return b.localeCompare(a); });
   for (var j = 0; j < dates.length; j++) {
     var date = dates[j];
@@ -741,6 +776,8 @@ function exportCSV() {
     rows.push(row);
   }
   var csv = header + rows.join('\n');
+  try { localStorage.setItem('lastExport_mindless', Date.now().toString()); } catch(e) {}
+
   var filename = 'attendance_mindless_' + todayKey() + '.csv';
   if (navigator.share) {
     try {
@@ -804,9 +841,50 @@ function clearAll() {
   btn.textContent = '⚠️ Clear all data';
 }
 
+// ── Error handler ─────────────────────────────────────────
+window.onerror = function(msg, src, line, col, err) {
+  document.body.innerHTML = '<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:100vh;background:#0f0f1a;color:#dde4f0;font-family:sans-serif;padding:40px;text-align:center;gap:24px;">' +
+    '<div style="font-size:48px;">⚠️</div>' +
+    '<div style="font-size:20px;font-weight:300;">Something went wrong</div>' +
+    '<div style="font-size:14px;color:#6e7e9e;line-height:1.6;max-width:280px;">Your data is safe — do NOT delete this icon.<br><br>Tap the button below to reload.</div>' +
+    '<button onclick="location.reload()" style="background:#1e3a28;border:1.5px solid #4a8c5c;border-radius:14px;color:#b8e8c8;font-size:18px;font-weight:300;padding:14px 44px;cursor:pointer;font-family:sans-serif;">Reload App</button>' +
+    '</div>';
+  return true;
+};
+window.addEventListener('unhandledrejection', function(e) {
+  console.warn('Unhandled promise rejection:', e.reason);
+});
+
+// ── Background / Foreground ──────────────────────────────
+document.addEventListener('visibilitychange', function() {
+  if (document.hidden) {
+    // iPad going to sleep or switching apps — clear timers to prevent stale callbacks
+    if (autoTimer) { clearTimeout(autoTimer); autoTimer = null; }
+    if (tapReturnTimer) { clearTimeout(tapReturnTimer); tapReturnTimer = null; }
+  } else {
+    // Returning to foreground — if events screen is open, go back to names
+    var evSc = document.getElementById('screen-events');
+    if (evSc && evSc.classList.contains('active')) { goNames(); }
+  }
+});
+window.addEventListener('pageshow', function(e) {
+  // iOS restores app from memory — reload data to ensure fresh state
+  if (e.persisted) { loadData(); renderNames(); }
+});
+
 // ── Init ──────────────────────────────────────────────────
-loadData();
-renderNames();
+try {
+  loadData();
+  renderNames();
+} catch(e) {
+  document.body.innerHTML =
+    '<div style="position:fixed;top:0;left:0;right:0;bottom:0;background:#0f0f1a;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:24px;padding:40px;">' +
+    '<div style="font-size:48px;">⚠️</div>' +
+    '<div style="font-size:22px;color:#dde4f0;font-weight:300;font-family:sans-serif;">Something went wrong starting the app.</div>' +
+    '<div style="font-size:14px;color:#6e7e9e;line-height:1.6;max-width:280px;font-family:sans-serif;">Your data is safe — do NOT delete this icon.<br><br>Tap the button below to reload.</div>' +
+    '<button onclick="location.reload()" style="background:#1e3a28;border:1.5px solid #4a8c5c;border-radius:14px;color:#b8e8c8;font-size:18px;font-weight:300;padding:14px 44px;cursor:pointer;font-family:sans-serif;">Reload App</button>' +
+    '</div>';
+}
 
 // ── PIN ───────────────────────────────────────────────────
 var PIN_CODE = '1903';
